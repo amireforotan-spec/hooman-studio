@@ -2,52 +2,44 @@
 name: Build HOOMAN STUDIO APK
 
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract source
+      - name: Extract project
         run: |
-          unzip -q hooman_studio_3d_v2_source.zip
-          test -f parallax-main/gradlew
+          unzip -q hooman_studio_3d_v2_source.zip -d source
+          find source -name gradlew -type f
 
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
 
-      - - name: Setup Android SDK
-  uses: android-actions/setup-android@v4
-  with:
-    packages: platform-tools
-        
-
-      - name: Install Android packages
-        run: |
-          sdkmanager "platforms;android-37.0" \
-            "build-tools;37.0.0" \
-            "ndk;30.0.16248370" \
-            "cmake;4.1.2"
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Build APK
-        working-directory: parallax-main
         run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease
+          chmod +x source/parallax-main/gradlew
+          cd source/parallax-main
+          ./gradlew assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: HOOMAN-STUDIO-APK
-          path: parallax-main/app/build/outputs/apk/release/app-release.apk
+          path: source/parallax-main/app/build/outputs/apk/debug/*.apk
