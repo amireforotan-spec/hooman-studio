@@ -1982,6 +1982,14 @@ p.write_text(s, encoding="utf-8")
 print("patched MainActivity.kt")
 EOF_PATCH_MAIN
 
+if [ -f "$GITHUB_WORKSPACE/app/src/main/java/io/github/foadsf/parallax/preview/PhotoTattooPreviewScreen.kt" ]; then
+  cp "$GITHUB_WORKSPACE/app/src/main/java/io/github/foadsf/parallax/preview/PhotoTattooPreviewScreen.kt" "$DST/PhotoTattooPreviewScreen.kt"
+  echo "Using user's PhotoTattooPreviewScreen.kt"
+else
+  echo "WARNING: PhotoTattooPreviewScreen.kt not found in your repo — using OLD 2D photo version"
+fi
+
 cd upstream
 chmod +x gradlew
 ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
