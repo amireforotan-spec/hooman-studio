@@ -1,5 +1,5 @@
 package io.github.foadsf.parallax
-
+import io.github.foadsf.parallax.preview.TattooPreviewScreen
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -101,7 +101,8 @@ private sealed interface Screen {
     data class Processing(val scan: Scan) : Screen
     data class Viewer(val scan: Scan) : Screen
     data object Device : Screen
-}
+    data class TattooPreview(val scan: Scan) : Screen
+} 
 
 class MainActivity : ComponentActivity() {
     private var screen by mutableStateOf<Screen>(Screen.Capture)
@@ -150,12 +151,16 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Panel, primary = Accent)) {
                 Box(Modifier.fillMaxSize().background(Bg).safeDrawingPadding()) {
                     when (val s = screen) {
-                        Screen.Capture -> CaptureScreen()
-                        Screen.Scans -> ScansScreen(job)
-                        is Screen.Processing -> ProcessingScreen(s.scan, job)
-                        is Screen.Viewer -> ViewerScreen(s.scan)
-                        Screen.Device -> DeviceScreen()
-                    }
+    Screen.Capture -> CaptureScreen()
+    Screen.Scans -> ScansScreen(job)
+    is Screen.Processing -> ProcessingScreen(s.scan, job)
+    is Screen.Viewer -> ViewerScreen(s.scan)
+    Screen.Device -> DeviceScreen()
+    is Screen.TattooPreview -> TattooPreviewScreen(
+        scan = s.scan,
+        onBack = { go(Screen.Viewer(s.scan)) }
+    )
+}
                 }
             }
         }
