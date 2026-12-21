@@ -331,7 +331,7 @@ object MeshBuilder {
         val cx = pc.positions[c * 3]; val cy = pc.positions[c * 3 + 1]; val cz = pc.positions[c * 3 + 2]
         val abx = bx - ax; val aby = by - ay; val abz = bz - az
         val acx = cx - ax; val acy = cy - ay; val acz = cz - az
-        val ab2 = abx * abx + aby * aby + abz * abz
+        val ab2 = abx * abx + aby * aby + abz * abzw
         val ac2 = acx * acx + acy * acy + acz * acz
         if (ab2 > maxEdge2 || ac2 > maxEdge2 || ab2 < 1e-12f || ac2 < 1e-12f) return null
         val bcx = cx - bx; val bcy = cy - by; val bcz = cz - bz
@@ -1988,6 +1988,134 @@ if [ -f "$GITHUB_WORKSPACE/app/src/main/java/io/github/foadsf/parallax/preview/P
 else
   echo "WARNING: PhotoTattooPreviewScreen.kt not found in your repo — using OLD 2D photo version"
 fi
+
+from pathlib import Path
+
+base = Path("upstream/app/src/main/java/io/github/foadsf/parallax")
+p = base / "CaptureController.kt"
+s = p.read_text()
+
+s = s.replace(
+    "private var scanning = false",
+    "private var scanning = false\n    private var manualPhotoMode = false\n    private var photoRequested = false",
+    1
+)
+
+s = s.replace(
+    "/** Starts a new scan. */",
+    """fun setManualPhotoMode(enabled: Boolean) = handler?.post {
+        manualPhotoMode = enabled
+        photoRequested = false
+    }
+
+    fun capturePhoto() = handler?.post {
+        if (scanning && manualPhotoMode) photoRequested = true
+    }
+
+    /** Starts a new scan. */""",
+    1
+)
+
+s = s.replace(
+    "keyframes = 0\n        NativeCore.trackerReset()",
+    "keyframes = 0\n        photoRequested = false\n        NativeCore.trackerReset()",
+    1
+)
+
+s = s.replace(
+    """if (focused && out[5] > 0.5f && steady && now - lastKeyframeMs > 350) {
+                    saveKeyframe(img)
+                    lastKeyframeMs = now
+                }""",
+    """val requested = !manualPhotoMode || photoRequested
+                if (requested && focused && out[5] > 0.5f &&
+                    steady && now - lastKeyframeMs > 350) {
+                    saveKeyframe(img)
+                    lastKeyframeMs = now
+                    if (manualPhotoMode) photoRequested = false
+                }""",
+    1
+)
+
+p.write_text(s)
+
+p = base / "MainActivity.kt"
+s = p.read_text()
+
+s = s.replace(
+    "private var torch by mutableStateOf(TorchMode.AUTO)",
+    "private var torch by mutableStateOf(TorchMode.AUTO)\n    private var manualPhotos by mutableStateOf(true)",
+    1
+)
+
+s = s.replace(
+    "// Top bar: lens modes and torch.",
+    """// Top bar: lens modes and torch.
+            """,
+    1
+)
+
+s = s.replace(
+    "Spacer(Modifier.width(12.dp))\n                RoundButton(onClick = {",
+    """Spacer(Modifier.width(8.dp))
+                Chip(if (manualPhotos) "PHOTO" else "AUTO",
+                    selected = manualPhotos, enabled = !live.scanning) {
+                    manualPhotos = !manualPhotos
+                    controller?.setManualPhotoMode(manualPhotos)
+                }
+                Spacer(Modifier.width(8.dp))
+                RoundButton(onClick = {""",
+    1
+)
+
+old = """RoundButton(onClick = { if (!live.scanning) go(Screen.Scans) }) { GlyphIcon(Glyph.Stack, Ink) }
+                Shutter(live.scanning, live.progress) {
+                    val c = controller ?: return@Shutter
+                    if (!live.scanning) c.startScan()
+                    else c.stopScan { scan ->
+                        if (scan == null) Toast.makeText(this@MainActivity, "Too few keyframes; move further around the object", Toast.LENGTH_LONG).show()
+                        else process(scan)
+                    }
+                }
+                Spacer(Modifier.size(52.dp))"""
+
+new = """RoundButton(onClick = {
+                    val c = controller
+                    if (live.scanning && manualPhotos) {
+                        c?.stopScan { scan ->
+                            if (scan == null) Toast.makeText(this@MainActivity,
+                                "Take at least 3 photos", Toast.LENGTH_LONG).show()
+                            else process(scan)
+                        }
+                    } else if (!live.scanning) go(Screen.Scans)
+                }) {
+                    GlyphIcon(if (live.scanning && manualPhotos) Glyph.Check else Glyph.Stack, Ink)
+                }
+                Shutter(live.scanning, live.progress) {
+                    val c = controller ?: return@Shutter
+                    if (!live.scanning) {
+                        c.setManualPhotoMode(manualPhotos)
+                        c.startScan()
+                    } else if (manualPhotos) {
+                        c.capturePhoto()
+                    } else {
+                        c.stopScan { scan ->
+                            if (scan == null) Toast.makeText(this@MainActivity,
+                                "Too few keyframes; move further around the object",
+                                Toast.LENGTH_LONG).show()
+                            else process(scan)
+                        }
+                    }
+                }
+                Spacer(Modifier.size(52.dp))"""
+
+if old not in s:
+    raise SystemExit("ERROR: CaptureScreen block not found; no UI patch applied")
+
+s = s.replace(old, new, 1)
+p.write_text(s)
+
+print("PHOTO/AUTO patch applied")
 
 cd upstream
 chmod +x gradlew
