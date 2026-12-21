@@ -433,5 +433,31 @@ EOF_PATCH_MAIN
 
 # 8) Build
 cd upstream
+
+python3 - <<'EOF_FIX'
+from pathlib import Path
+
+# 1) MeshData.kt: do not chain .get() after .rewind() (rewind returns Buffer on Android)
+p = Path("app/src/main/java/io/github/foadsf/parallax/preview/MeshData.kt")
+s = p.read_text()
+s = s.replace(
+    "vertexData.duplicate().rewind().get(vbytes)",
+    "val dup = vertexData.duplicate(); dup.rewind(); dup.get(vbytes)"
+)
+p.write_text(s)
+
+# 2) MeshRenderer.kt: coerceAtLeast expects Float, not Int
+p = Path("app/src/main/java/io/github/foadsf/parallax/preview/MeshRenderer.kt")
+s = p.read_text().replace(".coerceAtLeast(1)", ".coerceAtLeast(1f)")
+p.write_text(s)
+
+# 3) TattooPreviewScreen.kt: same fix
+p = Path("app/src/main/java/io/github/foadsf/parallax/preview/TattooPreviewScreen.kt")
+s = p.read_text().replace(".coerceAtLeast(1)", ".coerceAtLeast(1f)")
+p.write_text(s)
+
+print("fixed 3 Kotlin errors")
+EOF_FIX
+
 chmod +x gradlew
 ./gradlew :app:assembleDebug --stacktrace --no-daemon
