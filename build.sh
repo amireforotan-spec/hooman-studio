@@ -80,7 +80,6 @@ p.write_text(s, encoding="utf-8")
 print("patched app/build.gradle.kts")
 EOF_PATCH_GRADLE
 
-# Manifest: accept shared images from other apps
 python3 - <<'EOF_MANIFEST'
 from pathlib import Path
 mp = Path("upstream/app/src/main/AndroidManifest.xml")
@@ -739,7 +738,7 @@ class MeshRenderer(private val state: MeshSceneState) : GLSurfaceView.Renderer {
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
         val mesh = state.mesh ?: return
         if (!meshUploaded) uploadMesh(mesh)
-        val aspect = state.viewportWidth.toFloat() / state.viewportHeight.toFloat().coerceAtLeast(1)
+        val aspect = state.viewportWidth.toFloat() / state.viewportHeight.toFloat().coerceAtLeast(1f)
         val vp = state.camera.getViewProjection(aspect)
         val model = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
         val mvp = FloatArray(16).also { Matrix.multiplyMM(it, 0, vp, 0, model, 0) }
@@ -1278,9 +1277,7 @@ fun PhotoTattooPreviewScreen(onBack: () -> Unit) {
             Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PhotoPreviewView(ctx).also { v -> viewRef = v }
-                    },
+                    factory = { ctx -> PhotoPreviewView(ctx).also { v -> viewRef = v } },
                     update = { v -> v.invalidate() }
                 )
                 if (basePhoto == null) {
@@ -1379,7 +1376,6 @@ private fun decodeBitmapPhoto(context: Context, uri: Uri, maxDim: Int): Bitmap? 
 }
 EOF_PHOTO
 
-# Now write TattooPreviewScreen with Pinterest button
 cat > "$DST/TattooPreviewScreen.kt" <<'EOF_TATTOOSCREEN'
 package io.github.foadsf.parallax.preview
 
@@ -1555,7 +1551,7 @@ fun TattooPreviewScreen(scan: Scan, onBack: () -> Unit) {
                         sv.attachRenderer(r)
                         sv.onTap = tap@ { ndcX, ndcY ->
                             val mesh = state.mesh ?: return@tap
-                            val aspect = state.viewportWidth.toFloat() / state.viewportHeight.toFloat().coerceAtLeast(1)
+                            val aspect = state.viewportWidth.toFloat() / state.viewportHeight.toFloat().coerceAtLeast(1f)
                             val vi = state.findNearestVertexToScreenTap(ndcX, ndcY, aspect)
                             if (vi < 0) Toast.makeText(context, "Tap on the model", Toast.LENGTH_SHORT).show()
                             else {
@@ -1599,7 +1595,6 @@ fun TattooPreviewScreen(scan: Scan, onBack: () -> Unit) {
                 val tris = (loadState as? LoadState.Ready)?.mesh?.quality?.triangleCount ?: 0
                 Text("${scan.title} · $tris tris · ${state.decals.size} decals", color = TvText.copy(alpha = 0.55f), fontSize = 11.sp)
             }
-            // Pinterest search button
             Box(
                 Modifier.size(44.dp).background(TvCard, RoundedCornerShape(50)).clickable {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.pinterest.com/search/pins/?q=tattoo"))
@@ -1806,7 +1801,6 @@ private fun findFrontFacingVertex(mesh: MeshData, camera: MeshCamera): Int {
 }
 EOF_TATTOOSCREEN
 
-# Patch MainActivity: share intent handler, 2D PHOTO button, gold accent, home screen
 python3 - <<'EOF_PATCH_MAIN'
 import re
 from pathlib import Path
@@ -1840,7 +1834,6 @@ s = s.replace("private val Accent = Color(0xFF5EEAD4)", "private val Accent = Co
 s = s.replace("        if (!hasCamera) permission.launch(Manifest.permission.CAMERA)\n", "")
 s = s.replace("        hasCamera = ok\n        if (ok) openCamera()", "        hasCamera = ok\n        if (ok) go(Screen.Capture)")
 
-# Share intent handling
 if "handleSharedImage" not in s:
     share_method = '''
     private fun handleSharedImage(uri: android.net.Uri?) {
@@ -1869,21 +1862,22 @@ if "handleSharedImage" not in s:
 '''
     s = s.replace("    override fun onResume() {", share_method + "\n    override fun onResume() {", 1)
 
-if "action == \"android.intent.action.SEND\"" not in s:
+if "startIntent" not in s:
     s = s.replace("        super.onCreate(savedInstanceState)",
         '''        super.onCreate(savedInstanceState)
-        if (intent?.action == "android.intent.action.SEND" && intent.type?.startsWith("image/") == true) {
+        val startIntent = intent
+        if (startIntent != null && startIntent.action == "android.intent.action.SEND" && startIntent.type?.startsWith("image/") == true) {
             @Suppress("DEPRECATION")
-            val sharedUri = intent.getParcelableExtra<android.net.Uri>("android.intent.extra.STREAM")
+            val sharedUri = startIntent.getParcelableExtra<android.net.Uri>("android.intent.extra.STREAM")
             handleSharedImage(sharedUri)
         }''', 1)
 
 if "onNewIntent" not in s:
     s = s.replace("    override fun onResume() {",
-        '''    override fun onNewIntent(intent: android.content.Intent?) {
+        '''    override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        if (intent != null) setIntent(intent)
-        if (intent?.action == "android.intent.action.SEND" && intent.type?.startsWith("image/") == true) {
+        setIntent(intent)
+        if (intent.action == "android.intent.action.SEND" && intent.type?.startsWith("image/") == true) {
             @Suppress("DEPRECATION")
             val sharedUri = intent.getParcelableExtra<android.net.Uri>("android.intent.extra.STREAM")
             handleSharedImage(sharedUri)
