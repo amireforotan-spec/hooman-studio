@@ -8,12 +8,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout user repo (for preview files)
+      - name: Checkout user repo
         uses: actions/checkout@v4
         with:
           path: user
 
-      - name: Checkout clean upstream Parallax
+      - name: Checkout upstream Parallax
         uses: actions/checkout@v4
         with:
           repository: Foadsf/parallax
@@ -28,9 +28,35 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;30.0.16248370 cmake;4.1.2'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.31.6'
 
-      - name: Copy preview files from user repo
+      - name: Fix libs.versions.toml versions
+        run: |
+          cat > upstream/gradle/libs.versions.toml <<'EOF'
+          [versions]
+          agp = "8.9.0"
+          kotlin = "2.2.20"
+          composeBom = "2025.09.01"
+          activityCompose = "1.10.0"
+          coreKtx = "1.15.0"
+          opencv = "4.10.0"
+
+          [libraries]
+          androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+          androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+          compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+          compose-ui = { module = "androidx.compose.ui:ui" }
+          compose-foundation = { module = "androidx.compose.foundation:foundation" }
+          compose-material3 = { module = "androidx.compose.material3:material3" }
+          opencv = { module = "org.opencv:opencv", version.ref = "opencv" }
+
+          [plugins]
+          android-application = { id = "com.android.application", version.ref = "agp" }
+          kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+          kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+          EOF
+
+      - name: Copy preview files
         run: |
           SRC="$GITHUB_WORKSPACE/user/app/src/main/java/io/github/foadsf/parallax/preview"
           DST="upstream/app/src/main/java/io/github/foadsf/parallax/preview"
