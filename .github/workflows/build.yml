@@ -8,7 +8,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout user repo (for preview files)
+        uses: actions/checkout@v4
+        with:
+          path: user
+
+      - name: Checkout clean upstream Parallax
+        uses: actions/checkout@v4
+        with:
+          repository: Foadsf/parallax
+          path: upstream
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -21,16 +30,65 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;30.0.16248370 cmake;4.1.2'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.8.1'
+      - name: Copy preview files from user repo
+        run: |
+          SRC="$GITHUB_WORKSPACE/user/app/src/main/java/io/github/foadsf/parallax/preview"
+          DST="upstream/app/src/main/java/io/github/foadsf/parallax/preview"
+          mkdir -p "$DST"
+          if [ -d "$SRC" ]; then
+            cp -v "$SRC"/*.kt "$DST"/ || true
+          fi
+          rm -f "$DST/MeshSurfaceView2.kt"
+
+      - name: Patch MainActivity.kt
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          p = Path("upstream/app/src/main/java/io/github/foadsf/parallax/MainActivity.kt")
+          s = p.read_text(encoding="utf-8")
+
+          imp = "import io.github.foadsf.parallax.preview.TattooPreviewScreen\n"
+          if imp not in s:
+              s = s.replace("import java.util.Locale\n", "import java.util.Locale\n" + imp, 1)
+
+          if "data class TattooPreview" not in s:
+              s = s.replace(
+                  "    data object Device : Screen\n}",
+                  "    data object Device : Screen\n    data class TattooPreview(val scan: Scan) : Screen\n}",
+                  1
+              )
+
+          if "is Screen.TattooPreview" not in s:
+              s = re.sub(
+                  r"(Screen\.Device\s*->\s*DeviceScreen\(\))",
+                  r"\1\n                        is Screen.TattooPreview -> TattooPreviewScreen(s.scan) { go(Screen.Viewer(s.scan)) }",
+                  s,
+                  count=1
+              )
+
+          if "Glyph.Cube" not in s:
+              old = "                    Text(summary(report, dense), color = Muted, fontSize = 12.sp)\n                }"
+              new = (
+                  "                    Text(summary(report, dense), color = Muted, fontSize = 12.sp)\n"
+                  "                }\n"
+                  "                RoundButton(onClick = { go(Screen.TattooPreview(scan)) }) { GlyphIcon(Glyph.Cube, Accent) }"
+              )
+              s = s.replace(old, new, 1)
+
+          p.write_text(s, encoding="utf-8")
+          print("MainActivity.kt patched successfully")
+          PY
 
       - name: Build APK
-        run: gradle :app:assembleDebug --stacktrace
+        working-directory: upstream
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: upstream/app/build/outputs/apk/debug/*.apk
