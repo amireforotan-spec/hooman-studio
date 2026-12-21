@@ -430,10 +430,16 @@ class MainActivity : ComponentActivity() {
                 RoundButton(onClick = { go(Screen.Scans) }) { GlyphIcon(Glyph.Back, Ink) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(scan.title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(summary(report, dense), color = Muted, fontSize = 12.sp)
-                }
-            }
+
+        Text(scan.title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(summary(report, dense), color = Muted, fontSize = 12.sp)
+    }
+    RoundButton(onClick = { go(Screen.TattooPreview(scan)) }) {
+        GlyphIcon(Glyph.Cube, Accent)
+    }
+}
+
+                    
             // View controls: point size, cameras, recentre.
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 RoundButton(onClick = {
