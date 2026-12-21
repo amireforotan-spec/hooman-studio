@@ -1989,6 +1989,7 @@ else
   echo "WARNING: PhotoTattooPreviewScreen.kt not found in your repo — using OLD 2D photo version"
 fi
 
+python3 - <<'PY'
 from pathlib import Path
 
 base = Path("upstream/app/src/main/java/io/github/foadsf/parallax")
@@ -2116,7 +2117,7 @@ s = s.replace(old, new, 1)
 p.write_text(s)
 
 print("PHOTO/AUTO patch applied")
-
+PY
 cd upstream
 chmod +x gradlew
 ./gradlew :app:assembleDebug --stacktrace --no-daemon
