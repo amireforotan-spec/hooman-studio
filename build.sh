@@ -331,7 +331,7 @@ object MeshBuilder {
         val cx = pc.positions[c * 3]; val cy = pc.positions[c * 3 + 1]; val cz = pc.positions[c * 3 + 2]
         val abx = bx - ax; val aby = by - ay; val abz = bz - az
         val acx = cx - ax; val acy = cy - ay; val acz = cz - az
-        val ab2 = abx * abx + aby * aby + abz * abzw
+        val ab2 = abx * abx + aby * aby + abz * abz
         val ac2 = acx * acx + acy * acy + acz * acz
         if (ab2 > maxEdge2 || ac2 > maxEdge2 || ab2 < 1e-12f || ac2 < 1e-12f) return null
         val bcx = cx - bx; val bcy = cy - by; val bcz = cz - bz
@@ -2090,7 +2090,7 @@ new = """RoundButton(onClick = {
                         }
                     } else if (!live.scanning) go(Screen.Scans)
                 }) {
-                    GlyphIcon(if (live.scanning && manualPhotos) Glyph.Check else Glyph.Stack, Ink)
+                    GlyphIcon(Glyph.Stack, Ink)
                 }
                 Shutter(live.scanning, live.progress) {
                     val c = controller ?: return@Shutter
