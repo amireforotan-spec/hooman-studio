@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+
+    <!-- ترافیک HTTP به شبکهٔ محلی (سرور COLMAP روی LAN) مجاز است.
+         از Android 9 به بعد به‌صورت پیش‌فرض مسدود است. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+</network-security-config>
