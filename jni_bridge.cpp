@@ -11,6 +11,7 @@
 
 #include "core.hpp"
 #include "live.hpp"
+#include "meshing.hpp"
 #include "probe.hpp"
 
 #define LOG_TAG "Parallax"
@@ -196,8 +197,33 @@ JNIEXPORT jstring JNICALL Java_io_github_foadsf_parallax_NativeCore_reconstruct(
         return keep == JNI_TRUE;
     };
     LOGI("reconstructing %d images, %d cameras", ni, nc);
-    const Result r = rec.run(str(env, outDir), str(env, imageRoot), fn);
+    const std::string outDirStr = str(env, outDir);
+    const Result r = rec.run(outDirStr, str(env, imageRoot), fn);
     LOGI("done: ok=%d registered=%d dense=%d", r.ok, r.imagesRegistered, r.densePoints);
+
+    // --- Poisson-lite mesh + texturing from dense points ---
+    // Requires Reconstructor::state() and Reconstructor::densePoints() accessors
+    // (add these two lines to core.hpp inside class Reconstructor — see instructions below).
+    if (r.ok && opt.dense && r.densePoints >= 100) {
+        const State& state = rec.state();
+        const std::vector<DensePoint>& densePoints = rec.densePoints();
+        LOGI("building mesh from %zu dense points...", densePoints.size());
+        Mesh mesh = buildMeshFromPoints(densePoints, /*gridResolution*/ 96, fn, 0.80f, 0.88f);
+        if (!mesh.triangles.empty()) {
+            LOGI("mesh: %zu vertices, %zu triangles; texturing...",
+                 mesh.vertices.size(), mesh.triangles.size());
+            colorMeshFromImages(mesh, state, fn, 0.88f, 0.97f);
+            const std::string meshPath = outDirStr + "/mesh.ply";
+            if (writeMeshPly(meshPath, mesh)) {
+                LOGI("wrote %s", meshPath.c_str());
+            } else {
+                LOGI("failed to write %s", meshPath.c_str());
+            }
+        } else {
+            LOGI("mesh extraction produced no triangles (skipping texturing)");
+        }
+    }
+
     return env->NewStringUTF(resultToJson(r).c_str());
 }
 
