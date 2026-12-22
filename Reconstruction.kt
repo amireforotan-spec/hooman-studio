@@ -1,50 +1,175 @@
 package io.github.foadsf.parallax
 
+import io.github.foadsf.parallax.server.ServerClient
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 object Reconstruction {
-    /**
-     * Runs the native pipeline on [scan] (blocking). [markerSizeMm] is the edge of a printed ArUco
-     * scale marker in the scene (0 = none). Returns the report, or an error message.
-     */
-    fun run(scan: Scan, processing: Processing, markerSizeMm: Int, progress: NativeCore.Progress): Result<JSONObject> {
-        val loaded = scan.load() ?: return Result.failure(IllegalStateException("scan.json is missing or damaged"))
-        val cams = loaded.cameras
-        val imgs = loaded.images.filter { File(scan.imagesDir, it.file).exists() }
-        if (imgs.size < 3) return Result.failure(IllegalStateException("Need at least three keyframes"))
-        val camArr = DoubleArray(cams.size * 15)
-        val flags = IntArray(cams.size)
-        cams.forEachIndexed { k, c ->
-            val i = c.intr
-            val p = c.position
-            doubleArrayOf(c.index.toDouble(), i.width.toDouble(), i.height.toDouble(), i.fx, i.fy, i.cx, i.cy,
-                i.k1, i.k2, i.p1, i.p2, i.k3,
-                p?.get(0)?.toDouble() ?: 0.0, p?.get(1)?.toDouble() ?: 0.0, p?.get(2)?.toDouble() ?: 0.0,
-            ).copyInto(camArr, k * 15)
-            flags[k] = (if (i.calibrated) 1 else 0) or (if (p != null) 2 else 0)
+
+    class Cancelled : Exception("cancelled")
+
+    private const val MAX_WAIT_MS = 3 * 60 * 60 * 1000L  // 3 ساعت
+
+    fun run(
+        scan: Scan,
+        processing: Processing,
+        markerSizeMm: Int,
+        progress: (stage: String, fraction: Float) -> Boolean
+    ): Result<JSONObject> = runCatching {
+        @Suppress("UNUSED_VARIABLE")
+        val unused = processing to markerSizeMm
+
+        val cfg = File(scan.dir, "server.json")
+        if (!cfg.isFile) {
+            throw IllegalStateException(
+                "server.json یافت نشد — این اسکن را با «Manual Capture» ثبت کنید")
         }
-        val up = FloatArray(imgs.size * 3)
-        imgs.forEachIndexed { k, im -> im.up.copyInto(up, k * 3) }
-        val motion = DoubleArray(imgs.size * 11)
-        imgs.forEachIndexed { k, im ->
-            val g = im.gyro
-            val q = im.imuQuat
-            doubleArrayOf(im.timestampNs / 1e9, im.rsSkewNs / 1e9, g?.get(0)?.toDouble() ?: 0.0,
-                g?.get(1)?.toDouble() ?: 0.0, g?.get(2)?.toDouble() ?: 0.0, if (g != null) 1.0 else 0.0,
-                q?.get(0)?.toDouble() ?: 1.0, q?.get(1)?.toDouble() ?: 0.0,
-                q?.get(2)?.toDouble() ?: 0.0, q?.get(3)?.toDouble() ?: 0.0, if (q != null) 1.0 else 0.0,
-            ).copyInto(motion, k * 11)
+        val baseUrl = JSONObject(cfg.readText()).optString("baseUrl").trim().trimEnd('/')
+        if (baseUrl.isEmpty()) throw IllegalStateException("server.json فاقد baseUrl است")
+
+        val images = scan.imagesDir.listFiles { f ->
+            f.isFile && f.name.endsWith(".jpg", ignoreCase = true)
+        }?.sortedBy { it.name }.orEmpty()
+        if (images.size < 3) {
+            throw IllegalStateException(
+                "حداقل ۳ عکس لازم است (فعلی: ${images.size})")
         }
-        val options = processing.asOptions(markerSizeMm)
-        val json = NativeCore.reconstruct(
-            camArr, flags,
-            imgs.map { File(scan.imagesDir, it.file).absolutePath }.toTypedArray(),
-            imgs.map { it.camera }.toIntArray(), imgs.map { it.rig }.toIntArray(), up, motion,
-            scan.dir.absolutePath, scan.imagesDir.absolutePath, options, progress,
-        )
-        val report = runCatching { JSONObject(json) }.getOrElse { return Result.failure(it) }
-        return if (report.optBoolean("ok")) Result.success(report)
-        else Result.failure(IllegalStateException(report.optString("message", "Reconstruction failed")))
+
+        if (!progress("بسته‌بندی ${images.size} عکس", 0.02f)) throw Cancelled()
+
+        val zip = File(scan.dir, "upload.zip")
+        zipPhotos(images, zip)
+
+        val client = ServerClient(baseUrl)
+        try {
+            // ---- آپلود با پشتیبانی لغو ----
+            val cancelled = AtomicBoolean(false)
+            val jobId: String = try {
+                client.upload(
+                    zip,
+                    isCancelled = { cancelled.get() },
+                    onProgress = { sent, total ->
+                        val f = 0.02f + 0.28f * sent.toFloat() /
+                                total.coerceAtLeast(1L)
+                        if (!progress("آپلود", f)) cancelled.set(true)
+                    }
+                )
+            } catch (e: IOException) {
+                if (cancelled.get()) throw Cancelled()
+                throw e
+            }
+            if (cancelled.get()) {
+                client.cancel(jobId)
+                throw Cancelled()
+            }
+
+            if (!progress("در صف سرور", 0.30f)) {
+                client.cancel(jobId)
+                throw Cancelled()
+            }
+
+            // ---- پیگیری وضعیت با timeout ----
+            val startMs = System.currentTimeMillis()
+            while (true) {
+                if (System.currentTimeMillis() - startMs > MAX_WAIT_MS) {
+                    client.cancel(jobId)
+                    throw IllegalStateException(
+                        "پردازش سرور بعد از ۳ ساعت به پایان نرسید")
+                }
+                Thread.sleep(3000)
+                val st = client.status(jobId)
+                when (st.status) {
+                    "done" -> break
+                    "failed" -> throw IllegalStateException(
+                        st.error.ifEmpty { "پردازش سرور ناموفق بود" })
+                    "cancelled" -> throw Cancelled()
+                    else -> {
+                        val f = 0.30f + 0.55f * st.progress.coerceIn(0f, 1f)
+                        if (!progress(st.stage.ifEmpty { "در حال پردازش" }, f)) {
+                            client.cancel(jobId)
+                            throw Cancelled()
+                        }
+                    }
+                }
+            }
+
+            // ---- دانلود خروجی‌ها ----
+            progress("دانلود mesh واقعی از سرور", 0.86f)
+            // meshed.ply (Poisson mesh با وجه) → scan.dense
+            // این همان فایلی است که ویوئر موجود می‌خواند.
+            val meshedTmp = File(scan.dir, "dense.ply.part")
+            client.download("/download/$jobId/meshed.ply", meshedTmp)
+            if (!isValidPly(meshedTmp)) {
+                meshedTmp.delete()
+                // fallback: ابر نقاط متراکم واقعی
+                client.download("/download/$jobId/dense.ply", meshedTmp)
+                if (!isValidPly(meshedTmp)) {
+                    meshedTmp.delete()
+                    throw IllegalStateException("dense.ply نامعتبر از سرور")
+                }
+            }
+            if (!meshedTmp.renameTo(scan.dense)) {
+                meshedTmp.copyTo(scan.dense, overwrite = true)
+                meshedTmp.delete()
+            }
+
+            progress("دانلود GLB / OBJ / بافت", 0.94f)
+            val glb = File(scan.dir, "model.glb")
+            client.download("/download/$jobId/model.glb", glb)
+            val magic = glb.inputStream().use { it.readNBytes(4) }
+            if (magic.size != 4 || String(magic) != "glTF") {
+                glb.delete()
+                throw IllegalStateException("GLB نامعتبر از سرور")
+            }
+            client.download("/download/$jobId/mesh.obj", File(scan.dir, "mesh.obj"))
+            client.download("/download/$jobId/texture.png", File(scan.dir, "texture.png"))
+            // نسخهٔ ابر نقاطی برای مرجع
+            runCatching {
+                client.download("/download/$jobId/dense.ply",
+                    File(scan.dir, "dense-points.ply"))
+            }
+
+            val report = JSONObject()
+                .put("ok", true)
+                .put("server", true)
+                .put("scaleSource", "unscaled")
+                .put("metresPerUnit", 0.0)
+                .put("photos", images.size)
+                .put("glb", "model.glb")
+                .put("obj", "mesh.obj")
+                .put("texture", "texture.png")
+                .put("dense", "dense.ply")
+            scan.report.writeText(report.toString(1))
+            progress("پایان", 1f)
+            report
+        } finally {
+            zip.delete()
+        }
+    }
+
+    private fun isValidPly(f: File): Boolean {
+        if (!f.isFile || f.length() < 1000) return false
+        val h = f.inputStream().use { it.readNBytes(3) }
+        return h.size == 3 && String(h) == "ply"
+    }
+
+    private fun zipPhotos(images: List<File>, zip: File) {
+        ZipOutputStream(zip.outputStream().buffered()).use { zos ->
+            images.forEachIndexed { i, f ->
+                zos.putNextEntry(ZipEntry("images/%05d.jpg".format(i)))
+                f.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+            val meta = File(images.first().parentFile, "scan.json")
+            if (meta.isFile) {
+                zos.putNextEntry(ZipEntry("scan.json"))
+                meta.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+        }
     }
 }
