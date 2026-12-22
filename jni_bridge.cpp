@@ -3,13 +3,17 @@
 #include <algorithm>
 #include <android/bitmap.h>
 #include <android/log.h>
+#include <cstring>
+#include <fstream>
 #include <jni.h>
-
 #include <opencv2/core/utility.hpp>
-
+#include <opencv2/imgcodecs.hpp>
+#include <sstream>
 #include <string>
+#include <unordered_map>
 
 #include "core.hpp"
+#include "internal.hpp"
 #include "live.hpp"
 #include "meshing.hpp"
 #include "probe.hpp"
@@ -42,6 +46,177 @@ std::string str(JNIEnv* env, jstring s) {
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// PLY reader for dense.ply (binary LE, 27 bytes per vertex)
+// ---------------------------------------------------------------------------
+std::vector<DensePoint> readDensePly(const std::string& path) {
+    std::vector<DensePoint> pts;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return pts;
+    std::string line;
+    int n = 0;
+    while (std::getline(f, line)) {
+        if (line.rfind("element vertex ", 0) == 0) {
+            try { n = std::stoi(line.substr(15)); } catch (...) {}
+        }
+        if (line == "end_header") break;
+    }
+    if (n <= 0) return pts;
+    pts.resize(n);
+    for (int i = 0; i < n; ++i) {
+        char buf[27];
+        if (!f.read(buf, 27)) { pts.resize(i); break; }
+        std::memcpy(&pts[i].X[0], buf, 12);
+        std::memcpy(&pts[i].n[0], buf + 12, 12);
+        pts[i].rgb = cv::Vec3b((uchar)buf[24], (uchar)buf[25], (uchar)buf[26]);
+    }
+    return pts;
+}
+
+// ---------------------------------------------------------------------------
+// COLMAP text model parsers
+// ---------------------------------------------------------------------------
+struct ColmapCam {
+    int width = 0, height = 0;
+    double fx = 0, fy = 0, cx = 0, cy = 0;
+    double k1 = 0, k2 = 0, p1 = 0, p2 = 0;
+};
+
+std::unordered_map<int, ColmapCam> parseColmapCameras(const std::string& dir) {
+    std::unordered_map<int, ColmapCam> cams;
+    std::ifstream f(dir + "/cameras.txt");
+    if (!f) return cams;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        int id; std::string model; int w, h;
+        if (!(ss >> id >> model >> w >> h)) continue;
+        ColmapCam c;
+        c.width = w; c.height = h;
+        if (model == "OPENCV") {
+            ss >> c.fx >> c.fy >> c.cx >> c.cy >> c.k1 >> c.k2 >> c.p1 >> c.p2;
+            c.cx -= 0.5; c.cy -= 0.5;
+        } else if (model == "SIMPLE_PINHOLE") {
+            double f0, cx0, cy0;
+            ss >> f0 >> cx0 >> cy0;
+            c.fx = c.fy = f0;
+            c.cx = cx0 - 0.5; c.cy = cy0 - 0.5;
+        } else if (model == "PINHOLE") {
+            ss >> c.fx >> c.fy >> c.cx >> c.cy;
+            c.cx -= 0.5; c.cy -= 0.5;
+        } else {
+            continue;
+        }
+        cams[id] = c;
+    }
+    return cams;
+}
+
+struct ColmapImage {
+    int id = 0;
+    int camId = 0;
+    cv::Matx33d R;
+    cv::Vec3d t;
+    std::string name;
+};
+
+std::vector<ColmapImage> parseColmapImages(const std::string& dir) {
+    std::vector<ColmapImage> imgs;
+    std::ifstream f(dir + "/images.txt");
+    if (!f) return imgs;
+    std::string line;
+    bool expectPose = true;
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (!expectPose) { expectPose = true; continue; }
+        expectPose = false;
+        std::istringstream ss(line);
+        ColmapImage ci;
+        double qw, qx, qy, qz, tx, ty, tz;
+        int camId;
+        if (!(ss >> ci.id >> qw >> qx >> qy >> qz >> tx >> ty >> tz >> camId)) continue;
+        std::getline(ss, ci.name);
+        while (!ci.name.empty() && (ci.name[0] == ' ' || ci.name[0] == '/'))
+            ci.name.erase(0, 1);
+        ci.camId = camId;
+        ci.t = cv::Vec3d(tx, ty, tz);
+        ci.R = cv::Matx33d(
+            1 - 2*(qy*qy + qz*qz), 2*(qx*qy - qz*qw), 2*(qx*qz + qy*qw),
+            2*(qx*qy + qz*qw), 1 - 2*(qx*qx + qz*qz), 2*(qy*qz - qx*qw),
+            2*(qx*qz - qy*qw), 2*(qy*qz + qx*qw), 1 - 2*(qx*qx + qy*qy));
+        imgs.push_back(ci);
+    }
+    return imgs;
+}
+
+// ---------------------------------------------------------------------------
+// Mesh building from dense.ply + COLMAP sparse/0/
+// ---------------------------------------------------------------------------
+void buildMeshFromResult(JNIEnv* env, jobjectArray images, int ni,
+                         const std::string& outDirStr,
+                         const std::function<bool(const std::string&, float)>& fn) {
+    const std::string densePly = outDirStr + "/dense.ply";
+    std::vector<DensePoint> dense = readDensePly(densePly);
+    if (dense.size() < 100) {
+        LOGI("mesh: skipping (only %zu dense points)", dense.size());
+        return;
+    }
+
+    LOGI("mesh: building from %zu dense points...", dense.size());
+    Mesh mesh = buildMeshFromPoints(dense, 96, fn, 0.80f, 0.88f);
+    if (mesh.triangles.empty()) {
+        LOGI("mesh: no triangles produced");
+        return;
+    }
+    LOGI("mesh: %zu vertices, %zu triangles", mesh.vertices.size(), mesh.triangles.size());
+
+    // Build texturing cameras
+    auto colmapCams = parseColmapCameras(outDirStr + "/sparse/0");
+    auto colmapImgs = parseColmapImages(outDirStr + "/sparse/0");
+    std::vector<TexturingCamera> texCams;
+    texCams.reserve(colmapImgs.size());
+
+    for (const auto& ci : colmapImgs) {
+        auto it = colmapCams.find(ci.camId);
+        if (it == colmapCams.end()) continue;
+        const ColmapCam& cc = it->second;
+
+        int jniIdx = ci.id - 1;
+        if (jniIdx < 0 || jniIdx >= ni) continue;
+
+        auto js = (jstring)env->GetObjectArrayElement(images, jniIdx);
+        std::string path = str(env, js);
+        env->DeleteLocalRef(js);
+
+        cv::Mat img = cv::imread(path, cv::IMREAD_COLOR);
+        if (img.empty()) continue;
+
+        TexturingCamera tc;
+        tc.R = ci.R;
+        tc.t = ci.t;
+        tc.centre = cv::Vec3d(-(ci.R.t() * ci.t));
+        tc.K = cv::Matx33d(cc.fx, 0, cc.cx,
+                           0, cc.fy, cc.cy,
+                           0, 0, 1);
+        tc.dist = cv::Vec4d(cc.k1, cc.k2, cc.p1, cc.p2);
+        tc.image = img;
+        texCams.push_back(std::move(tc));
+    }
+    LOGI("mesh: %zu texturing cameras loaded", texCams.size());
+
+    if (!texCams.empty()) {
+        colorMeshFromImages(mesh, texCams, fn, 0.88f, 0.97f);
+    }
+
+    const std::string meshPath = outDirStr + "/mesh.ply";
+    if (writeMeshPly(meshPath, mesh)) {
+        LOGI("mesh: wrote %s", meshPath.c_str());
+    } else {
+        LOGI("mesh: failed to write %s", meshPath.c_str());
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -72,8 +247,6 @@ JNIEXPORT void JNICALL Java_io_github_foadsf_parallax_NativeCore_trackerMarkKeyf
     gTracker.markKeyframe();
 }
 
-// out: [progress, sharpness, meanY, darkRatio, clipRatio, keyframe(0/1), tracked, sharp(0/1)]
-// pts: x, y, anchorX, anchorY per point, normalised, in the sensor frame. Returns the number of points.
 JNIEXPORT jint JNICALL Java_io_github_foadsf_parallax_NativeCore_trackFrame(
     JNIEnv* env, jobject, jobject y, jobject u, jobject v, jint w, jint h, jint ys, jint uvs, jint uvp, jobject preview,
     jint rotation, jboolean track, jfloatArray out, jfloatArray pts) {
@@ -113,12 +286,6 @@ JNIEXPORT jboolean JNICALL Java_io_github_foadsf_parallax_NativeCore_saveJpeg(JN
     return saveJpeg(f, str(env, path), quality) ? JNI_TRUE : JNI_FALSE;
 }
 
-// cameras: 15 doubles per camera:
-//   id, width, height, fx, fy, cx, cy, k1, k2, p1, p2, k3, lensX, lensY, lensZ
-// cameraFlags: per camera, bit 0 = calibrated, bit 1 = has lens position.
-// images: paths; imageCams/imageRig per image; imageUp: 3 floats per image;
-// imageMotion: 6 doubles per image: time (s), rolling-shutter skew (s), gyro x y z, has gyro.
-// options: [dense(0/1), featureMaxSide, maxFeatures, denseMaxSide, maxDenseImages, markerSizeMm(optional)]
 JNIEXPORT jstring JNICALL Java_io_github_foadsf_parallax_NativeCore_reconstruct(
     JNIEnv* env, jobject, jdoubleArray cameras, jintArray cameraFlags, jobjectArray images, jintArray imageCams,
     jintArray imageRig, jfloatArray imageUp, jdoubleArray imageMotion, jstring outDir, jstring imageRoot, jintArray options, jobject progress) {
@@ -196,32 +363,18 @@ JNIEXPORT jstring JNICALL Java_io_github_foadsf_parallax_NativeCore_reconstruct(
         }
         return keep == JNI_TRUE;
     };
+
     LOGI("reconstructing %d images, %d cameras", ni, nc);
     const std::string outDirStr = str(env, outDir);
     const Result r = rec.run(outDirStr, str(env, imageRoot), fn);
     LOGI("done: ok=%d registered=%d dense=%d", r.ok, r.imagesRegistered, r.densePoints);
 
-    // --- Poisson-lite mesh + texturing from dense points ---
-    // Requires Reconstructor::state() and Reconstructor::densePoints() accessors
-    // (add these two lines to core.hpp inside class Reconstructor — see instructions below).
+    // Poisson-lite mesh + texturing from dense.ply (no core.cpp changes needed)
     if (r.ok && opt.dense && r.densePoints >= 100) {
-        const State& state = rec.state();
-        const std::vector<DensePoint>& densePoints = rec.densePoints();
-        LOGI("building mesh from %zu dense points...", densePoints.size());
-        Mesh mesh = buildMeshFromPoints(densePoints, /*gridResolution*/ 96, fn, 0.80f, 0.88f);
-        if (!mesh.triangles.empty()) {
-            LOGI("mesh: %zu vertices, %zu triangles; texturing...",
-                 mesh.vertices.size(), mesh.triangles.size());
-            colorMeshFromImages(mesh, state, fn, 0.88f, 0.97f);
-            const std::string meshPath = outDirStr + "/mesh.ply";
-            if (writeMeshPly(meshPath, mesh)) {
-                LOGI("wrote %s", meshPath.c_str());
-            } else {
-                LOGI("failed to write %s", meshPath.c_str());
-            }
-        } else {
-            LOGI("mesh extraction produced no triangles (skipping texturing)");
-        }
+        auto meshProgress = [&](const std::string& s, float f) -> bool {
+            return fn(s, 0.85f + 0.15f * f);
+        };
+        buildMeshFromResult(env, images, ni, outDirStr, meshProgress);
     }
 
     return env->NewStringUTF(resultToJson(r).c_str());
