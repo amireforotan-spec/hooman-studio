@@ -26,6 +26,7 @@ cp "$ROOT/ServerClient.kt"            "$PKG_SERVER/ServerClient.kt"
 cp "$ROOT/Reconstruction.kt"          "$PKG/Reconstruction.kt"
 cp "$ROOT/ManualCaptureController.kt" "$PKG/ManualCaptureController.kt"
 cp "$ROOT/ManualCaptureActivity.kt"   "$PKG/ManualCaptureActivity.kt"
+cp "$ROOT/MainActivity.kt" "$PKG/MainActivity.kt"
 cp "$ROOT/network_security_config.xml" "$RES_XML/network_security_config.xml"
 
 # ---- پچ app/build.gradle.kts ----
