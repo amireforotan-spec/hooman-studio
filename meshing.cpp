@@ -10,19 +10,15 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <unordered_map>
 
 namespace parallax {
 namespace {
 
-// ---------------------------------------------------------------------------
-// Voxel grid helper
-// ---------------------------------------------------------------------------
 struct Grid {
-    int nx, ny, nz;         // cell counts per axis
-    float h;                // voxel size (world units)
-    cv::Vec3f origin;       // world position of grid point (0,0,0)
-    std::vector<float> phi; // (nx+1)*(ny+1)*(nz+1)
+    int nx, ny, nz;
+    float h;
+    cv::Vec3f origin;
+    std::vector<float> phi;
 
     inline size_t idx(int i, int j, int k) const {
         return (size_t(i) * (ny + 1) + j) * (nz + 1) + k;
@@ -34,25 +30,17 @@ struct Grid {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Splat oriented points to grid -> SDF estimate
-// ---------------------------------------------------------------------------
-// For each point, distribute signed-distance contributions to the 3x3x3
-// voxels around it, Gaussian-weighted. The field is then normalized.
 void splatToGrid(const std::vector<DensePoint>& points, Grid& g) {
     const int Px = g.nx + 1, Py = g.ny + 1, Pz = g.nz + 1;
     std::vector<float> wsum(g.phi.size(), 0.f);
-
-    const float sigma = 1.0f;  // kernel width in voxel units
+    const float sigma = 1.0f;
     const float inv2s2 = 0.5f / (sigma * sigma);
 
     for (const auto& p : points) {
-        // Voxel containing p
         int gx = int(std::floor((p.X[0] - g.origin[0]) / g.h));
         int gy = int(std::floor((p.X[1] - g.origin[1]) / g.h));
         int gz = int(std::floor((p.X[2] - g.origin[2]) / g.h));
 
-        // Splat to 3x3x3 neighborhood of grid *points*
         for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
         for (int dx = -1; dx <= 1; ++dx) {
@@ -65,9 +53,6 @@ void splatToGrid(const std::vector<DensePoint>& points, Grid& g) {
             float w = std::exp(-dist2 / (2.f * g.h * g.h) * inv2s2 * 2.f);
             float dist = std::sqrt(dist2);
             if (dist < 1e-8f) continue;
-
-            // Signed distance to tangent plane: dot(normal, d) / |d|
-            // Positive when voxel is on the outward side of the point.
             float value = (d[0]*p.n[0] + d[1]*p.n[1] + d[2]*p.n[2]) / dist;
 
             size_t id = g.idx(i, j, k);
@@ -75,37 +60,24 @@ void splatToGrid(const std::vector<DensePoint>& points, Grid& g) {
             wsum[id]  += w;
         }
     }
-
-    // Normalize
     for (size_t id = 0; id < g.phi.size(); ++id) {
         if (wsum[id] > 1e-8f) g.phi[id] /= wsum[id];
         else g.phi[id] = 0.f;
     }
 }
 
-// ---------------------------------------------------------------------------
-// Surface Nets: extract mesh from scalar field
-// ---------------------------------------------------------------------------
-// Every cell that contains a sign change gets one vertex at the average of
-// its edge crossings. Every grid edge with a sign change emits a quad
-// connecting the 4 adjacent cell vertices (as 2 triangles).
 void surfaceNets(const Grid& g, Mesh& mesh) {
     const int nx = g.nx, ny = g.ny, nz = g.nz;
-    const int Px = nx + 1, Py = ny + 1, Pz = nz + 1;
-
     std::vector<int> cellVert(size_t(nx) * ny * nz, -1);
-
     static const int EDGES[12][2] = {
-        {0,1},{2,3},{4,5},{6,7},   // X edges
-        {0,2},{1,3},{4,6},{5,7},   // Y edges
-        {0,4},{1,5},{2,6},{3,7}    // Z edges
+        {0,1},{2,3},{4,5},{6,7},
+        {0,2},{1,3},{4,6},{5,7},
+        {0,4},{1,5},{2,6},{3,7}
     };
-
     auto cornerOffset = [](int c, int& di, int& dj, int& dk) {
         di = c & 1; dj = (c >> 1) & 1; dk = (c >> 2) & 1;
     };
 
-    // ---- pass 1: cell vertices ----
     for (int i = 0; i < nx; ++i)
     for (int j = 0; j < ny; ++j)
     for (int k = 0; k < nz; ++k) {
@@ -115,13 +87,12 @@ void surfaceNets(const Grid& g, Mesh& mesh) {
             cornerOffset(c, di, dj, dk);
             corners[c] = g.at(i + di, j + dj, k + dk);
         }
-
         bool anyPos = false, anyNeg = false;
         for (int c = 0; c < 8; ++c) {
             if (corners[c] > 0.f) anyPos = true;
             if (corners[c] < 0.f) anyNeg = true;
         }
-        if (!anyPos || !anyNeg) continue;  // homogeneous
+        if (!anyPos || !anyNeg) continue;
 
         cv::Vec3f acc(0.f, 0.f, 0.f);
         int cnt = 0;
@@ -152,16 +123,12 @@ void surfaceNets(const Grid& g, Mesh& mesh) {
         cellVert[(size_t(i) * ny + j) * nz + k] = vi;
     }
 
-    // ---- pass 2: quads for crossing edges ----
-    // Each grid edge between two grid points emits a quad of the 4 adjacent
-    // cells if all 4 have vertices.
     auto emitQuad = [&](int v0, int v1, int v2, int v3) {
         if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return;
         mesh.triangles.push_back(cv::Vec3i(v0, v1, v2));
         mesh.triangles.push_back(cv::Vec3i(v0, v2, v3));
     };
 
-    // X edges
     for (int i = 0; i < nx; ++i)
     for (int j = 1; j < ny; ++j)
     for (int k = 1; k < nz; ++k) {
@@ -172,7 +139,6 @@ void surfaceNets(const Grid& g, Mesh& mesh) {
                  cellVert[(size_t(i) * ny + (j - 1)) * nz + k]);
     }
 
-    // Y edges
     for (int i = 1; i < nx; ++i)
     for (int j = 0; j < ny; ++j)
     for (int k = 1; k < nz; ++k) {
@@ -183,7 +149,6 @@ void surfaceNets(const Grid& g, Mesh& mesh) {
                  cellVert[(size_t(i)     * ny + j) * nz + (k - 1)]);
     }
 
-    // Z edges
     for (int i = 1; i < nx; ++i)
     for (int j = 1; j < ny; ++j)
     for (int k = 0; k < nz; ++k) {
@@ -195,13 +160,8 @@ void surfaceNets(const Grid& g, Mesh& mesh) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Remove unreferenced vertices + fix global winding
-// ---------------------------------------------------------------------------
 void compactMesh(Mesh& mesh, const std::vector<DensePoint>& points) {
     if (mesh.triangles.empty()) return;
-
-    // Winding check: compare sum of face normals with sum of point normals.
     cv::Vec3d faceSum(0, 0, 0), pointSum(0, 0, 0);
     for (const auto& t : mesh.triangles) {
         const cv::Vec3f& A = mesh.vertices[t[0]];
@@ -210,12 +170,10 @@ void compactMesh(Mesh& mesh, const std::vector<DensePoint>& points) {
         faceSum += cv::Vec3d(B - A).cross(cv::Vec3d(C - A));
     }
     for (const auto& p : points) pointSum += cv::Vec3d(p.n[0], p.n[1], p.n[2]);
-
     if (faceSum.dot(pointSum) < 0.0) {
         for (auto& t : mesh.triangles) std::swap(t[1], t[2]);
     }
 
-    // Compact unused vertices
     std::vector<int> remap(mesh.vertices.size(), -1);
     std::vector<cv::Vec3f> verts, norms;
     std::vector<cv::Vec3b> cols;
@@ -240,9 +198,6 @@ void compactMesh(Mesh& mesh, const std::vector<DensePoint>& points) {
     mesh.colors   = std::move(cols);
 }
 
-// ---------------------------------------------------------------------------
-// Smooth vertex normals from geometry
-// ---------------------------------------------------------------------------
 void computeSmoothNormals(Mesh& mesh) {
     std::vector<cv::Vec3f> acc(mesh.vertices.size(), cv::Vec3f(0.f, 0.f, 0.f));
     for (const auto& t : mesh.triangles) {
@@ -262,20 +217,7 @@ void computeSmoothNormals(Mesh& mesh) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Camera helpers for texturing
-// ---------------------------------------------------------------------------
-struct Cam {
-    cv::Matx33d R;      // world -> camera
-    cv::Vec3d   t;
-    cv::Vec3d   centre; // camera position in world
-    cv::Matx33d K;      // scaled intrinsics
-    cv::Vec4d   dist;   // k1,k2,p1,p2
-    cv::Mat     image;
-};
-
-// Project world point -> pixel. Returns false if behind camera.
-bool project(const Cam& c, const cv::Vec3d& X, cv::Point2d& px) {
+bool project(const TexturingCamera& c, const cv::Vec3d& X, cv::Point2d& px) {
     cv::Vec3d pc = c.R * X + c.t;
     if (pc[2] <= 1e-6) return false;
     double x = pc[0] / pc[2], y = pc[1] / pc[2];
@@ -290,7 +232,6 @@ bool project(const Cam& c, const cv::Vec3d& X, cv::Point2d& px) {
     return true;
 }
 
-// Sample image (BGR) with clamp. Returns (0,0,0) if out of bounds.
 inline cv::Vec3b sample(const cv::Mat& img, double u, double v) {
     int x = int(std::floor(u + 0.5));
     int y = int(std::floor(v + 0.5));
@@ -300,19 +241,14 @@ inline cv::Vec3b sample(const cv::Mat& img, double u, double v) {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// Public: build mesh from dense points
-// ---------------------------------------------------------------------------
 Mesh buildMeshFromPoints(const std::vector<DensePoint>& points,
                          int gridResolution,
                          const ProgressFn& progress,
                          float p0, float p1) {
     Mesh mesh;
     if (points.size() < 100) return mesh;
-
     if (progress && !progress("Mesh: bounds", p0)) return mesh;
 
-    // Bounding box
     cv::Vec3f minp(1e30f, 1e30f, 1e30f), maxp(-1e30f, -1e30f, -1e30f);
     for (const auto& p : points) {
         minp[0] = std::min(minp[0], p.X[0]);
@@ -326,13 +262,11 @@ Mesh buildMeshFromPoints(const std::vector<DensePoint>& points,
     float maxExtent = std::max({range[0], range[1], range[2]});
     if (maxExtent <= 0.f) return mesh;
 
-    // Padding
     float pad = maxExtent * 0.05f;
     for (int i = 0; i < 3; ++i) { minp[i] -= pad; maxp[i] += pad; }
     range = maxp - minp;
     maxExtent += 2.f * pad;
 
-    // Grid dimensions: keep largest axis at gridResolution
     int N = std::max(32, std::min(gridResolution, 160));
     float h = maxExtent / float(N);
     Grid g;
@@ -348,7 +282,6 @@ Mesh buildMeshFromPoints(const std::vector<DensePoint>& points,
 
     if (progress && !progress("Mesh: extracting surface", p0 + 0.4f * (p1 - p0))) return mesh;
     surfaceNets(g, mesh);
-
     if (mesh.triangles.empty()) return mesh;
 
     if (progress && !progress("Mesh: cleanup", p0 + 0.7f * (p1 - p0))) return mesh;
@@ -359,51 +292,12 @@ Mesh buildMeshFromPoints(const std::vector<DensePoint>& points,
     return mesh;
 }
 
-// ---------------------------------------------------------------------------
-// Public: color mesh from images
-// ---------------------------------------------------------------------------
-void colorMeshFromImages(Mesh& mesh, const State& state,
+void colorMeshFromImages(Mesh& mesh,
+                         const std::vector<TexturingCamera>& cams,
                          const ProgressFn& progress,
                          float p0, float p1) {
-    if (mesh.triangles.empty()) return;
+    if (mesh.triangles.empty() || cams.empty()) return;
 
-    // Collect registered cameras + downsample images
-    const int MAX_DIM = 1024;
-    std::vector<Cam> cams;
-    cams.reserve(state.images.size());
-
-    for (size_t i = 0; i < state.images.size(); ++i) {
-        const auto& im = state.images[i];
-        if (!im.registered) continue;
-        const auto& cm = state.cameras[im.camera];
-        cv::Mat img = cv::imread(im.input.path, cv::IMREAD_COLOR);
-        if (img.empty()) continue;
-
-        // Downsample
-        double s = 1.0;
-        int m = std::max(img.cols, img.rows);
-        if (m > MAX_DIM) s = double(MAX_DIM) / m;
-        if (s < 1.0) {
-            cv::Mat small;
-            cv::resize(img, small, cv::Size(), s, s, cv::INTER_AREA);
-            img = small;
-        }
-
-        Cam c;
-        c.R = im.R;
-        c.t = im.t;
-        c.centre = cv::Vec3d(-(im.R.t() * im.t));
-        c.K = cv::Matx33d(
-            cm.fx * s, 0, (cm.cx + 0.5) * s - 0.5,
-            0, cm.fy * s, (cm.cy + 0.5) * s - 0.5,
-            0, 0, 1);
-        c.dist = cv::Vec4d(cm.k1, cm.k2, cm.p1, cm.p2);
-        c.image = img;
-        cams.push_back(c);
-    }
-    if (cams.empty()) return;
-
-    // Per-vertex color accumulator
     std::vector<cv::Vec3d> colAcc(mesh.vertices.size(), cv::Vec3d(0, 0, 0));
     std::vector<int>       colCnt(mesh.vertices.size(), 0);
 
@@ -423,7 +317,6 @@ void colorMeshFromImages(Mesh& mesh, const State& state,
         if (fnlen < 1e-12f) continue;
         fn /= fnlen;
 
-        // Best camera: max dot(fn, normalize(cam - centroid)), must be in front.
         int bestCam = -1;
         float bestScore = 0.f;
         for (size_t ci = 0; ci < cams.size(); ++ci) {
@@ -431,8 +324,7 @@ void colorMeshFromImages(Mesh& mesh, const State& state,
             double d = cv::norm(toCam);
             if (d < 1e-6) continue;
             float cosang = float(toCam.dot(cv::Vec3d(fn))) / float(d);
-            if (cosang <= 0.1f) continue;  // grazing or back-facing
-            // Must have all 3 vertices project inside
+            if (cosang <= 0.1f) continue;
             cv::Point2d pA, pB, pC;
             if (!project(cams[ci], cv::Vec3d(A), pA)) continue;
             if (!project(cams[ci], cv::Vec3d(B), pB)) continue;
@@ -445,7 +337,6 @@ void colorMeshFromImages(Mesh& mesh, const State& state,
         }
         if (bestCam < 0) continue;
 
-        // Sample color at each vertex, accumulate
         cv::Point2d pA, pB, pC;
         project(cams[bestCam], cv::Vec3d(A), pA);
         project(cams[bestCam], cv::Vec3d(B), pB);
@@ -471,9 +362,6 @@ void colorMeshFromImages(Mesh& mesh, const State& state,
     }
 }
 
-// ---------------------------------------------------------------------------
-// Public: write mesh PLY (binary LE, with face list)
-// ---------------------------------------------------------------------------
 bool writeMeshPly(const std::string& path, const Mesh& mesh) {
     std::ofstream f(path, std::ios::binary);
     if (!f) return false;
@@ -495,7 +383,6 @@ bool writeMeshPly(const std::string& path, const Mesh& mesh) {
       << "property list uchar int vertex_indices\n"
       << "end_header\n";
 
-    // Vertices: 27 bytes each
     std::vector<char> buf(mesh.vertices.size() * 27);
     char* w = buf.data();
     for (size_t i = 0; i < mesh.vertices.size(); ++i) {
@@ -508,7 +395,6 @@ bool writeMeshPly(const std::string& path, const Mesh& mesh) {
     }
     f.write(buf.data(), std::streamsize(buf.size()));
 
-    // Faces: 1 byte count + 3 × 4 bytes int = 13 bytes each
     std::vector<char> fbuf(mesh.triangles.size() * 13);
     w = fbuf.data();
     for (const auto& t : mesh.triangles) {
