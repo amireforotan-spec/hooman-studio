@@ -1,0 +1,21 @@
+services:
+  hooman-colmap:
+    build:
+      context: .
+      args:
+        COLMAP_VERSION: "4.2.1"
+        CUDA_ARCHITECTURES: "75;80;86;89"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
